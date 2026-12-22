@@ -6,6 +6,7 @@ from lyrics.config import Config
 from lyrics import __version__
 
 import curses
+import time
 
 
 class Key:
@@ -49,6 +50,7 @@ class Key:
 			HelpPage(self.binds)
 			window.height, window.width = window.stdscr.getmaxyx()
 		elif key == self.binds['edit']:
+			window.autoscroll_suspended = True
 			curses.endwin()
 			window.player.track.edit_lyrics()
 			window.stdscr = curses.initscr()
@@ -57,6 +59,9 @@ class Key:
 			window.update_track()
 		elif key == self.binds['find']:
 			window.find()
+
+		elif key == self.binds['autoscrolltoggle']:
+			window.toggle_autoscroll()
 
 		# autoswitch toggle
 		elif key == self.binds['autoswitchtoggle']:
@@ -139,9 +144,12 @@ class Window:
 		self.keys = Key()
 		self.find_position = 0
 		self.timeout = timeout
+		self.autoscroll_enabled = self.options.getboolean('autoscroll', fallback=True)
+		self.autoscroll_suspended = False
+		self._highlight_rows = ()
 
 		curses.use_default_colors()
-		self.stdscr.timeout(self.timeout)
+		self.stdscr.timeout(self.poll_interval())
 		self.set_up()
 
 	def set_up(self):
@@ -172,7 +180,11 @@ class Window:
 			lines = self.player.track.length
 			if self.current_pos < 0:
 				self.current_pos = 0
-			pct_progress = f' {round(self.current_pos * 100 / lines) + 1}% '
+			pct_progress = f' {min(100, round(self.current_pos * 100 / max(1, lines)) + 1)}% '
+			status = f' Auto-scroll: {self.autoscroll_status()} '
+			available = max(0, self.width - len(pct_progress) - 2)
+			self.stdscr.addnstr(self.height - 1, 1, status.ljust(available),
+			                   available, curses.A_DIM)
 			self.stdscr.insstr(self.height - 1, self.width - len(pct_progress), pct_progress, curses.A_DIM)
 
 	def set_offset(self):
@@ -185,6 +197,7 @@ class Window:
 			self.pad_offset = (self.width - self.player.track.width)
 	
 	def scroll_down(self, step=1):
+		self.autoscroll_suspended = True
 		if self.current_pos < self.player.track.length - step:
 			self.current_pos += step
 		else:
@@ -194,12 +207,13 @@ class Window:
 			self.stdscr.addstr(self.height - 1, 1, 'END', curses.A_REVERSE)
 
 	def scroll_up(self, step=1):
+		self.autoscroll_suspended = True
 		if self.current_pos > 0:
 			if self.current_pos >= self.player.track.length - \
 				(self.height * 0.5):
 				self.stdscr.move(self.height - 1, 0)
 				self.stdscr.clrtoeol()
-			self.current_pos -= step
+			self.current_pos = max(0, self.current_pos - step)
 
 	def find_check_keys(self, key=None, lines_map=[]):
 		if key == self.keys.binds['find-next']:
@@ -233,6 +247,7 @@ class Window:
 		return False
 
 	def find(self):
+		self.autoscroll_suspended = True
 		# wait for input
 		self.stdscr.timeout(-1)
 		prompt = ':'
@@ -338,11 +353,10 @@ class Window:
 		self.stdscr.clear()
 		self.scroll_pad.clear()
 
-		if self.player.track.width > self.width - self.text_padding:
-			text = self.player.track.get_text(wrap=True, 
-						width=self.width - self.text_padding)
-		else:
-			text = self.player.track.get_text()
+		self._highlight_rows = ()
+		text = self.player.track.get_text(wrap=True,
+				width=max(1, self.width - self.text_padding))
+		self.current_pos = min(max(0, self.current_pos), self.player.track.length - 1)
 
 		pad_height = max(self.height, self.player.track.length) + 2
 		pad_width = max(self.width, self.player.track.width) + 2
@@ -351,27 +365,73 @@ class Window:
 		self.scroll_pad.addstr(text)
 		self.set_offset()
 
+
+	def poll_interval(self):
+		interval = max(1, self.timeout)
+		if (self.autoscroll_enabled and self.player.track.has_timing and
+				self.player.position is not None):
+			return min(interval, 250)
+		return interval
+
+	def autoscroll_status(self):
+		if not self.autoscroll_enabled:
+			return 'off'
+		if not self.player.track.has_timing:
+			return 'no timing'
+		if self.player.position is None:
+			return 'no position'
+		return 'manual' if self.autoscroll_suspended else 'on'
+
+	def toggle_autoscroll(self):
+		if self.autoscroll_enabled and self.autoscroll_suspended:
+			self.autoscroll_suspended = False
+		else:
+			self.autoscroll_enabled = not self.autoscroll_enabled
+			self.autoscroll_suspended = False
+
+	def follow_playback(self):
+		track = self.player.track
+		position = self.player.position
+		line = track.line_at_position(position) if self.autoscroll_enabled else None
+		rows = tuple(track.rows_for_line(line))
+		if rows != self._highlight_rows:
+			for row in self._highlight_rows:
+				self.scroll_pad.chgat(row, 0, -1, curses.A_NORMAL)
+			for row in rows:
+				self.scroll_pad.chgat(row, 0, -1, curses.A_REVERSE)
+			self._highlight_rows = rows
+		if (not self.autoscroll_enabled or self.autoscroll_suspended or
+				not track.has_timing or position is None):
+			return
+		visible = max(1, self.height - 5)
+		row = track.line_rows[line] if line is not None else 0
+		self.current_pos = min(max(0, row - visible // 3),
+							max(0, track.length - visible))
+
+
 	def main(self):
 		key = ''
-
+		next_poll = 0
 		while key != self.keys.binds['quit']:
+			self.stdscr.timeout(self.poll_interval())
 			key = self.stdscr.getch()
-
 			self.height, self.width = self.stdscr.getmaxyx()
-
-			if key == -1:
+			now = time.monotonic()
+			if now >= next_poll:
 				if self.player.update():
 					self.current_pos = 0
+					self.autoscroll_suspended = False
 					self.update_track()
-					
+				next_poll = time.monotonic() + self.poll_interval() / 1000
+
 			if self.player.running:
 				self.keys.input(self, key)
-
+				self.follow_playback()
 				self.set_titlebar()
 				self.set_statusbar()
 				self.stdscr.refresh()
-				self.scroll_pad.refresh(self.current_pos, 0, 4, 
-							self.pad_offset, self.height - 2, self.width - 1)
+				self.scroll_pad.refresh(self.current_pos, 0, 4,
+									self.pad_offset, self.height - 2, self.width - 1)
 			else:
 				self.stdscr.clear()
 				self.stdscr.addstr(0, 1, f'{self.player.player_name} player is not running.')

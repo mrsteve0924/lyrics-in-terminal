@@ -54,7 +54,10 @@ def init_pager(stdscr=None):
     player = Player(player_name, autoswitch, mpd_connect, align=align)
     win = Window(stdscr, player, timeout=interval)
 
-    win.main()
+    try:
+        win.main()
+    finally:
+        player.close()
 
 
 def main():

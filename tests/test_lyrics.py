@@ -86,7 +86,7 @@ class LyricsTests(unittest.TestCase):
             'syncedLyrics': '[ar:Example Artist]\n[00:01.23]First\n\n'
                             '[00:02.00][00:03.00]Second\n[00:04.00]',
         }
-        self.assertEqual(util.get_lyrics(self.track), ['First', '', 'Second'])
+        self.assertEqual(util.get_lyrics(self.track), ['First', 'Second', 'Second', ''])
 
     def test_cached_lyrics_need_no_network(self):
         Path(util.get_filename(self.track)).write_text('Cached text\n', encoding='utf-8')

@@ -4,9 +4,11 @@
 from typing import List
 from textwrap import wrap
 from lyrics import CACHE_PATH, __version__
+from lyrics.sync import LyricsData, parse_lrc, align_timing, valid_timestamps
 
 from subprocess import run
 import os
+import json
 import tempfile
 import re
 import requests
@@ -24,8 +26,8 @@ LRCLIB_HEADER = {
 _lrclib_retry_at = 0
 
 
-def get_lrclib_lyrics(artist, title):
-    '''Fetch plain lyrics directly from LRCLIB, without a search engine.'''
+def get_lrclib_data(artist, title):
+    '''Fetch lyric text and line timestamps directly from LRCLIB.'''
     global _lrclib_retry_at
 
     if not artist.strip() or not title.strip():
@@ -54,21 +56,21 @@ def get_lrclib_lyrics(artist, title):
         raise ValueError('Unexpected API response')
 
     if record.get('instrumental') is True:
-        return ['Instrumental track (no lyrics).']
+        return LyricsData(['Instrumental track (no lyrics).'])
 
+    synchronized = parse_lrc(record.get('syncedLyrics'))
+    if synchronized.lines:
+        return synchronized
     text = record.get('plainLyrics')
     if not isinstance(text, str) or not text.strip():
-        # Some records only have LRC text. Display it without timestamps.
-        text = record.get('syncedLyrics')
-        if isinstance(text, str):
-            text = re.sub(r'^[ \t]*(?:\[\d+:\d+(?:\.\d+)?\])+', '',
-                          text, flags=re.M)
-            text = re.sub(r'^\[(?:ar|al|ti|au|by|offset|length|re|ve):[^\n]*\][ \t]*$',
-                          '', text, flags=re.M | re.I)
-
-    if not isinstance(text, str) or not text.strip():
         return None
-    return text.strip().splitlines()
+    return LyricsData(text.strip().splitlines())
+
+
+def get_lrclib_lyrics(artist, title):
+    '''Fetch lyric text without exposing timing metadata to callers.'''
+    data = get_lrclib_data(artist, title)
+    return data.lines if data is not None else None
 
 
 def get_filename(track_name):
@@ -80,41 +82,80 @@ def get_filename(track_name):
     return os.path.join(CACHE_PATH, filename)
 
 
-def get_lyrics(track_name: str, cache: bool = True,
-               *, artist=None, title=None) -> List[str]:
-    '''Return cached lyrics or fetch them directly from LRCLIB.
+def read_timing_cache(filepath, lines):
+    try:
+        with open(filepath + '.json', encoding='utf-8') as file:
+            record = json.load(file)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return LyricsData(lines)
+    if (isinstance(record, dict) and record.get('version') == 1 and
+            record.get('lines') == lines and
+            valid_timestamps(record.get('timestamps'), lines)):
+        return LyricsData(lines, record['timestamps'])
+    # Changed text is authoritative: never apply old timing to manual edits.
+    return LyricsData(lines)
 
-    Artist and title may be passed separately to preserve punctuation in
-    metadata. Otherwise, track_name is split at the first " - ".
-    cache=False bypasses reading the cache; successful fetches are still saved.
-    '''
+
+def write_timing_cache(filepath, data):
+    try:
+        with open(filepath + '.json', 'w', encoding='utf-8') as file:
+            json.dump({'version': 1, 'lines': data.lines, 'timestamps': data.timestamps},
+                      file, ensure_ascii=False)
+    except OSError:
+        # A read-only cache must not prevent displaying usable lyric text.
+        pass
+
+
+def get_lyrics_data(track_name, cache=True, *, artist=None, title=None,
+                    with_timing=True):
+    '''Fetch lyrics, preserving cached/manual text and validated line timing.'''
     filepath = get_filename(track_name)
     os.makedirs(CACHE_PATH, exist_ok=True)
-
+    cached_lines = None
     if os.path.isfile(filepath) and cache:
         with open(filepath, encoding='utf-8') as file:
-            lyrics_lines = file.read().splitlines()
-        if any(line.strip() for line in lyrics_lines):
-            return lyrics_lines
+            lines = file.read().splitlines()
+        if any(line.strip() for line in lines):
+            if not with_timing:
+                return LyricsData(lines)
+            saved = read_timing_cache(filepath, lines)
+            if saved is not None:
+                return saved
+            cached_lines = lines
 
     parsed_artist, separator, parsed_title = track_name.partition(' - ')
     if artist is None:
         artist = parsed_artist if separator else ''
     if title is None:
         title = parsed_title if separator else track_name
-
     try:
-        lyrics_lines = get_lrclib_lyrics(artist, title)
+        data = get_lrclib_data(artist, title)
     except (requests.RequestException, ValueError) as exc:
-        return [f'LRCLIB request failed: {exc}']
+        if cached_lines is not None:
+            return LyricsData(cached_lines)
+        return LyricsData([f'LRCLIB request failed: {exc}'])
 
-    if not lyrics_lines or not any(line.strip() for line in lyrics_lines):
-        return ['lyrics not found! :( for', track_name]
+    if cached_lines is not None:
+        # Upgrade timing once when possible; never overwrite existing text.
+        data = align_timing(cached_lines, data) if data else LyricsData(cached_lines)
+        write_timing_cache(filepath, data)
+        return data
 
+    if data is None:
+        return LyricsData(['lyrics not found! :( for', track_name])
     with open(filepath, 'w', encoding='utf-8') as file:
-        file.write('\n'.join(lyrics_lines) + '\n')
+        file.write('\n'.join(data.lines) + '\n')
+    write_timing_cache(filepath, data)
+    return data
 
-    return lyrics_lines
+
+def get_lyrics(track_name: str, cache: bool = True,
+               *, artist=None, title=None) -> List[str]:
+    '''Return lyric text while keeping the existing text-only API.'''
+    return get_lyrics_data(track_name, cache, artist=artist, title=title,
+                           with_timing=False).lines
 
 
 def edit_lyrics(track_name):
@@ -149,12 +190,14 @@ def delete_lyrics(track_name):
     '''
     filepath = get_filename(track_name)
 
-    if os.path.isfile(filepath):
-        # lyrics exist
-        os.remove(filepath)
-        return True
-
-    return False
+    deleted = False
+    for cache_file in (filepath, filepath + '.json'):
+        try:
+            os.remove(cache_file)
+            deleted = True
+        except FileNotFoundError:
+            pass
+    return deleted
 
 
 def align(lines, width, alignment=1):

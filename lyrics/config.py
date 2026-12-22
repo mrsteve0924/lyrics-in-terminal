@@ -37,13 +37,13 @@ class Config:
     def items(self):
         return [(k, v) for k,v in self.dict.items()]
     
-    def getboolean(self, entry):
+    def getboolean(self, entry, fallback=None):
         try:
             config = ConfigParser()
             config.read(self.filepath)
-            return config[self.section].getboolean(entry)
+            return config[self.section].getboolean(entry, fallback=fallback)
         except Exception as e:
-            pass
+            return fallback
 
     def load(self):
         try:
@@ -61,6 +61,7 @@ class Config:
             conf.pop('source', None)
         elif self.section == 'BINDINGS':
             conf.pop('cycle-source', None)
+            conf.setdefault('autoscrolltoggle', 's')
 
         self.dict = conf
 
