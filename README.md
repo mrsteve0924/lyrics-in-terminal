@@ -26,6 +26,35 @@ python -m lyrics.lyrics_in_terminal -t "The Beatles" "Hey Jude"
 Coverage depends on the song and the artist/title metadata. Instrumental records
 are displayed as such.
 
+## Switching players
+
+Press `Tab` to cycle through available players, including paused players. The
+status bar shows the selected player and whether selection is automatic or
+manual. Selecting a player turns off automatic switching so another playing
+application cannot take over. It does not start or pause playback.
+
+Press `a` to turn automatic switching back on. Automatic selection keeps the
+current player while it reports playing, then looks for another playing player
+when it pauses or closes. You can also select a player at startup:
+
+```sh
+python -m lyrics.lyrics_in_terminal vlc
+```
+
+Native MPD is included when `python-mpd2` is installed and the configured MPD
+server is reachable. If no players are available, `Tab` leaves the selection
+unchanged. You can still switch players when the current player has closed.
+
+To use a different cycling key, set `cycle-player` in the `[BINDINGS]` section of
+`~/.config/lyrics-in-terminal/lyrics.cfg`:
+
+```ini
+[BINDINGS]
+cycle-player=tab
+```
+
+Existing configurations get the default Tab binding without being rewritten.
+
 ## Auto-scroll
 
 Timestamped LRCLIB lyrics follow the player's playback position, with the current

@@ -9,7 +9,8 @@ KEYS={
     'arrow_up': curses.KEY_UP,
     'arrow_down': curses.KEY_DOWN,
     'arrow_left': curses.KEY_LEFT,
-    'arrow_right': curses.KEY_RIGHT
+    'arrow_right': curses.KEY_RIGHT,
+    'tab': ord('\t')
 }
 
 class Config:
@@ -62,6 +63,7 @@ class Config:
         elif self.section == 'BINDINGS':
             conf.pop('cycle-source', None)
             conf.setdefault('autoscrolltoggle', 's')
+            conf.setdefault('cycle-player', 'tab')
 
         self.dict = conf
 

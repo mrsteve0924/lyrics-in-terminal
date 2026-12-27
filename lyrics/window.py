@@ -14,6 +14,23 @@ class Key:
 		self.binds = Config('BINDINGS')
 
 	def input(self, window, key):
+		# Player selection must also work while the current player is unavailable.
+		if key == self.binds['cycle-player']:
+			window.cycle_player()
+			return
+		if key == self.binds['autoswitchtoggle']:
+			window.player.autoswitch = not window.player.autoswitch
+			if window.player.autoswitch:
+				window.player.running = False
+				window.player.player_interface = None
+			return
+		if key == self.binds['help']:
+			window.stdscr.erase()
+			HelpPage(self.binds)
+			window.height, window.width = window.stdscr.getmaxyx()
+			return
+		if not window.player.running:
+			return
 		if key == curses.KEY_RESIZE:
 			window.update_track()
 		elif key == self.binds['down']:
@@ -45,10 +62,6 @@ class Key:
 			if window.player.track.delete_lyrics():
 				window.stdscr.addstr(window.height - 1, 1,
 							' Deleted ', curses.A_REVERSE)
-		elif key == self.binds['help']:
-			window.stdscr.erase()
-			HelpPage(self.binds)
-			window.height, window.width = window.stdscr.getmaxyx()
 		elif key == self.binds['edit']:
 			window.autoscroll_suspended = True
 			curses.endwin()
@@ -62,12 +75,6 @@ class Key:
 
 		elif key == self.binds['autoscrolltoggle']:
 			window.toggle_autoscroll()
-
-		# autoswitch toggle
-		elif key == self.binds['autoswitchtoggle']:
-			window.player.autoswitch = not window.player.autoswitch
-			window.stdscr.addstr(window.height - 1, 1,
-			                     f" Autoswitch: {'on' if window.player.autoswitch else 'off'} ", curses.A_REVERSE)
 
 class HelpPage:
 	def __init__(self, keybinds):
@@ -105,6 +112,7 @@ class HelpPage:
 			curses.KEY_DOWN : '↓',
 			curses.KEY_LEFT: '←',
 			curses.KEY_RIGHT: '→',
+			ord('\t'): 'Tab',
 		}
 		# keybinds
 		i, j = 6, 3
@@ -181,7 +189,9 @@ class Window:
 			if self.current_pos < 0:
 				self.current_pos = 0
 			pct_progress = f' {min(100, round(self.current_pos * 100 / max(1, lines)) + 1)}% '
-			status = f' Auto-scroll: {self.autoscroll_status()} '
+			mode = 'auto' if self.player.autoswitch else 'manual'
+			status = (f' Player: {self.player.player_name} [{mode}] | '
+			          f'Auto-scroll: {self.autoscroll_status()} ')
 			available = max(0, self.width - len(pct_progress) - 2)
 			self.stdscr.addnstr(self.height - 1, 1, status.ljust(available),
 			                   available, curses.A_DIM)
@@ -195,6 +205,12 @@ class Window:
 			self.pad_offset = 2
 		else:
 			self.pad_offset = (self.width - self.player.track.width)
+
+	def cycle_player(self):
+		if self.player.cycle_player():
+			self.current_pos = 0
+			self.autoscroll_suspended = False
+			self.update_track()
 	
 	def scroll_down(self, step=1):
 		self.autoscroll_suspended = True
@@ -424,8 +440,8 @@ class Window:
 					self.update_track()
 				next_poll = time.monotonic() + self.poll_interval() / 1000
 
+			self.keys.input(self, key)
 			if self.player.running:
-				self.keys.input(self, key)
 				self.follow_playback()
 				self.set_titlebar()
 				self.set_statusbar()
@@ -434,5 +450,7 @@ class Window:
 									self.pad_offset, self.height - 2, self.width - 1)
 			else:
 				self.stdscr.clear()
-				self.stdscr.addstr(0, 1, f'{self.player.player_name} player is not running.')
+				message = f'{self.player.player_name} player is not running. Press Tab to choose a player.'
+				self.stdscr.addnstr(0, 1, message, max(0, self.width - 2))
+				self.set_statusbar()
 				self.stdscr.refresh()

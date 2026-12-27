@@ -44,16 +44,57 @@ class Player:
                 'org.mpris.MediaPlayer2.Player', 'PlaybackStatus')
             self.running = (status == 'Playing')
 
-    # def get_players(self):
-    #     players = []
-    #     for service in dbus.SessionBus().list_names():
-    #         if re.findall(r'org.mpris.MediaPlayer2|plasma-browser-integration', service, re.IGNORECASE):
-    #         obj = bus.get_object(service, '/org/mpris/MediaPlayer2')
-    #         interface = dbus.Interface(obj, 'org.freedesktop.DBus.Properties')
-    #         status = str(interface.Get(
-    #             'org.mpris.MediaPlayer2.Player', 'PlaybackStatus'))
-    #         players.append((str(service), status))
-    #     return players
+    def get_players(self):
+        '''Discover responsive players, including paused and stopped players.'''
+        players = {}
+        try:
+            bus = dbus.SessionBus()
+            services = bus.list_names()
+        except Exception:
+            services = []
+
+        for service in services:
+            if not service.startswith('org.mpris.MediaPlayer2.'):
+                continue
+            try:
+                obj = bus.get_object(service, '/org/mpris/MediaPlayer2')
+                interface = dbus.Interface(obj, 'org.freedesktop.DBus.Properties')
+                interface.Get('org.mpris.MediaPlayer2.Player',
+                              'PlaybackStatus', timeout=1)
+            except Exception:
+                # A player may disappear while discovery is in progress.
+                continue
+            players[str(service).split('MediaPlayer2.', 1)[1]] = interface
+
+        if self.mpd_enabled:
+            try:
+                self.connect_mpd().status()
+            except Exception:
+                self.close()
+            else:
+                players['mpd'] = None
+
+        return sorted(players.items())
+
+    def cycle_player(self):
+        '''Select the next available player and keep it selected until changed.'''
+        players = self.get_players()
+        if not players:
+            return False
+        names = [name for name, _ in players]
+        index = names.index(self.player_name) if self.player_name in names else -1
+        self.player_name, self.player_interface = players[(index + 1) % len(players)]
+        self.autoswitch = False
+        self.running = self.player_interface is not None
+        self.position = None
+
+        # Do not carry lyrics or timing between players with identical track IDs.
+        self.track = Track(align=self.track.alignment)
+        self.track.lyrics = ['Waiting for track information.']
+        self.track.length = 1
+        self.track.width = len(self.track.lyrics[0])
+        self.update()
+        return True
 
     def get_active_player(self):
         ''' returns name of playing media source/player
@@ -104,15 +145,19 @@ class Player:
             except Exception:
                 pass
 
+    def connect_mpd(self):
+        if self._mpd_client is None:
+            self._mpd_client = mpd()
+            self._mpd_client.timeout = 2
+            self._mpd_client.connect(self.mpd_host, self.mpd_port)
+            if self.mpd_pass:
+                self._mpd_client.password(self.mpd_pass)
+        return self._mpd_client
+
     def mpd_active(self):
         '''Keep one MPD connection and sample elapsed time, including pauses.'''
         try:
-            if self._mpd_client is None:
-                self._mpd_client = mpd()
-                self._mpd_client.timeout = 2
-                self._mpd_client.connect(self.mpd_host, self.mpd_port)
-                if self.mpd_pass:
-                    self._mpd_client.password(self.mpd_pass)
+            self.connect_mpd()
             status = self._mpd_client.status()
             if status.get('state') not in ('play', 'pause'):
                 self.running = False
@@ -219,7 +264,7 @@ class Player:
                 self.refresh()
                 return True
 
-        elif self.mpd_enabled:
+        elif self.mpd_enabled and self.autoswitch:
             return self.mpd_active()
 
         return False
