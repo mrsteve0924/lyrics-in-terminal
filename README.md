@@ -1,16 +1,15 @@
 # Lyrics-In-Terminal
-Shows lyrics of songs from your favourite music player in terminal.
+
+Shows lyrics of songs from your favourite music player in the terminal.
 
 ## Lyrics
 
-Lyrics are fetched directly from [LRCLIB](https://lrclib.net), using its public
-API without an API key. LRCLIB is the only online provider; source selection and
-source cycling have been removed. Existing `source` options and `cycle-source`
-bindings in personal configuration files are ignored and may be deleted.
+This fork restores working lyric lookup by replacing the original Google-search
+and website-scraping workflow with direct requests to
+[LRCLIB](https://lrclib.net), using its public API without an API key.
 
-Cached lyrics and manual editing are still supported. Empty cache files are
-ignored, requests have a ten-second timeout, and failures are not cached.
-
+The original lookup depended on search results and HTML parsing that no longer
+worked reliably, causing searches to return “lyrics not found.”
 ## Run
 Runtime dependencies on Arch Linux:
 `python python-dbus python-requests`
@@ -107,4 +106,5 @@ mpris specification compliant media players are supported
 License
 ----
 MIT
+Original code by: Jugran
 - - - -
