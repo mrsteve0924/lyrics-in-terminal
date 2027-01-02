@@ -105,6 +105,6 @@ mpris specification compliant media players are supported
 
 License
 ----
-MIT
+MIT   
 Original code by: Jugran
 - - - -
